@@ -29,6 +29,11 @@
 #include <signal.h>
 #include <gdk/gdkkeysyms.h>
 #include <math.h>
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <vector>
+#include <string>
 
 #include "interface.h"
 #include "proctable.h"
@@ -449,6 +454,111 @@ create_sys_view (GsmApplication *app,
   g_free (title_template);
 }
 
+namespace {
+struct TempSensor {
+  std::string path;
+  std::string label;
+  GtkLabel *value_widget;
+};
+
+static std::vector<TempSensor> g_temp_sensors;
+
+static std::string
+read_trim (const std::string &path)
+{
+  std::ifstream f (path);
+  std::string s;
+  if (f) std::getline (f, s);
+  return s;
+}
+
+static gboolean
+update_temps_cb (gpointer)
+{
+  for (auto &s : g_temp_sensors) {
+    std::string raw = read_trim (s.path);
+    if (raw.empty ()) continue;
+    try {
+      double milli = std::stod (raw);
+      char buf[32];
+      g_snprintf (buf, sizeof buf, "%.1f \u00b0C", milli / 1000.0);
+      gtk_label_set_text (s.value_widget, buf);
+    } catch (...) {}
+  }
+  return G_SOURCE_CONTINUE;
+}
+
+static void
+discover_temp_sensors (GtkBox *container)
+{
+  namespace fs = std::filesystem;
+  const fs::path hwmon_root = "/sys/class/hwmon";
+  if (!fs::exists (hwmon_root)) return;
+
+  std::vector<fs::path> dirs;
+  for (auto &e : fs::directory_iterator (hwmon_root))
+    dirs.push_back (e.path ());
+  std::sort (dirs.begin (), dirs.end ());
+
+  for (auto &dir : dirs) {
+    std::string chip = read_trim ((dir / "name").string ());
+    if (chip.empty ()) continue;
+
+    std::vector<std::pair<int, std::string>> inputs;
+    for (auto &e : fs::directory_iterator (dir)) {
+      std::string fn = e.path ().filename ().string ();
+      if (fn.rfind ("temp", 0) == 0 && fn.find ("_input") != std::string::npos) {
+        int idx = std::atoi (fn.c_str () + 4);
+        inputs.emplace_back (idx, e.path ().string ());
+      }
+    }
+    if (inputs.empty ()) continue;
+    std::sort (inputs.begin (), inputs.end ());
+
+    GtkWidget *group = gtk_frame_new (chip.c_str ());
+    GtkWidget *grid = gtk_grid_new ();
+    gtk_grid_set_column_spacing (GTK_GRID (grid), 12);
+    gtk_grid_set_row_spacing (GTK_GRID (grid), 4);
+    gtk_widget_set_margin_start (grid, 12);
+    gtk_widget_set_margin_end (grid, 12);
+    gtk_widget_set_margin_top (grid, 8);
+    gtk_widget_set_margin_bottom (grid, 8);
+    gtk_frame_set_child (GTK_FRAME (group), grid);
+
+    int row = 0;
+    for (auto &[idx, input_path] : inputs) {
+      std::string label_path = dir.string () + "/temp" + std::to_string (idx) + "_label";
+      std::string label = read_trim (label_path);
+      if (label.empty ()) label = "temp" + std::to_string (idx);
+
+      GtkWidget *name_w = gtk_label_new (label.c_str ());
+      gtk_widget_set_halign (name_w, GTK_ALIGN_START);
+      GtkWidget *val_w = gtk_label_new ("…");
+      gtk_widget_set_halign (val_w, GTK_ALIGN_END);
+      gtk_widget_set_hexpand (val_w, TRUE);
+
+      gtk_grid_attach (GTK_GRID (grid), name_w, 0, row, 1, 1);
+      gtk_grid_attach (GTK_GRID (grid), val_w, 1, row, 1, 1);
+
+      g_temp_sensors.push_back ({input_path, label, GTK_LABEL (val_w)});
+      row++;
+    }
+
+    gtk_box_append (container, group);
+  }
+}
+
+static void
+create_temp_view (GsmApplication *, GtkBuilder *builder)
+{
+  GtkBox *box = GTK_BOX (gtk_builder_get_object (builder, "temps_box"));
+  if (!box) return;
+  discover_temp_sensors (box);
+  update_temps_cb (nullptr);
+  g_timeout_add_seconds (1, update_temps_cb, nullptr);
+}
+}  // namespace
+
 static void
 on_activate_about (GSimpleAction *,
                    GVariant *,
@@ -862,6 +972,7 @@ create_main_window (GsmApplication *app)
   app->stack = ADW_VIEW_STACK (gtk_builder_get_object (builder, "stack"));
   create_proc_view (app, builder);
   create_sys_view (app, builder);
+  create_temp_view (app, builder);
   create_disk_view (app, builder);
 
   app->app_menu_button = GTK_MENU_BUTTON (gtk_builder_get_object (builder, "app_menu_button"));

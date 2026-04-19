@@ -405,6 +405,32 @@
             </child>
             <child>
               <object class="AdwViewStackPage">
+                <property name="name">temps</property>
+                <property name="use-underline">True</property>
+                <property name="title" translatable="yes">_Temperatures</property>
+                <property name="icon-name">temperature-symbolic</property>
+                <property name="child">
+                  <object class="GtkScrolledWindow" id="temps_scrolled">
+                    <property name="hexpand">True</property>
+                    <property name="vexpand">True</property>
+                    <property name="child">
+                      <object class="GtkBox" id="temps_box">
+                        <property name="hexpand">True</property>
+                        <property name="vexpand">True</property>
+                        <property name="margin-top">12</property>
+                        <property name="margin-bottom">30</property>
+                        <property name="margin-start">24</property>
+                        <property name="margin-end">24</property>
+                        <property name="orientation">vertical</property>
+                        <property name="spacing">10</property>
+                      </object>
+                    </property>
+                  </object>
+                </property>
+              </object>
+            </child>
+            <child>
+              <object class="AdwViewStackPage">
                 <property name="name">disks</property>
                 <property name="use-underline">True</property>
                 <property name="title" translatable="yes">_File Systems</property>
