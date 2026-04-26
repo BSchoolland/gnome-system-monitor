@@ -3,6 +3,8 @@
 
 #include <glib.h>
 #include <glibtop/cpu.h>
+#include <memory>
+#include <string>
 
 #include "gsm-graph.h"
 #include "legacy/gsm_color_button.h"
@@ -15,6 +17,24 @@ enum
   LOAD_GRAPH_MEM,
   LOAD_GRAPH_NET,
   LOAD_GRAPH_DISK
+};
+
+struct LoadGraph;
+
+/*
+ * Strategy object for graph types added after the original four.
+ * Owns its own state (sensor paths, labels, scale); LoadGraph dispatches
+ * sample() and caption() to it instead of using the enum switch.
+ */
+class GraphBehavior
+{
+public:
+  virtual ~GraphBehavior () = default;
+  virtual void        init (LoadGraph &g) = 0;
+  virtual void        sample (LoadGraph &g) = 0;
+  virtual std::string caption (guint index, guint num_bars) = 0;
+  virtual GdkRGBA     color (guint line) = 0;
+  virtual guint64     scale_max () = 0;
 };
 
 enum
@@ -43,6 +63,7 @@ struct LoadGraph
   : private procman::NonCopyable
 {
   LoadGraph (guint type);
+  LoadGraph (std::unique_ptr<GraphBehavior> behavior);
   ~LoadGraph();
 
   unsigned get_num_bars (int height) const;
@@ -102,6 +123,8 @@ struct LoadGraph
     std::vector<unsigned> values;
   } disk;
   /* }; */
+
+  std::unique_ptr<GraphBehavior> behavior;
 };
 
 /* Force a drawing update */

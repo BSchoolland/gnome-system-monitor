@@ -45,6 +45,12 @@ LoadGraph::get_caption (guint index)
   char *caption;
   guint64 max_value;
 
+  if (this->behavior)
+    {
+      std::string s = this->behavior->caption (index, this->num_bars);
+      return g_strdup (s.c_str ());
+    }
+
   if (this->type == LOAD_GRAPH_NET)
     max_value = this->net.max;
   else if (this->type == LOAD_GRAPH_DISK)
@@ -899,6 +905,12 @@ load_graph_update_data (LoadGraph *graph)
   graph->latest = (graph->latest + 1) % graph->num_points;
 
   // Replace the 0th element
+  if (graph->behavior)
+    {
+      graph->behavior->sample (*graph);
+      return 0;
+    }
+
   switch (graph->type)
     {
       case LOAD_GRAPH_CPU:
@@ -1058,6 +1070,66 @@ LoadGraph::LoadGraph(guint type)
   for (guint i = 0; i < num_points; ++i)
     data[i] = &data_block[0] + i * n;
 
+}
+
+LoadGraph::LoadGraph(std::unique_ptr<GraphBehavior> behav)
+  :
+  indent (18.0),
+  n (0),
+  type (-1),
+  speed (GsmApplication::get ()->config.graph_update_interval),
+  num_points (GsmApplication::get ()->config.graph_data_points + 2),
+  latest (0),
+  graph_dely (0),
+  num_bars (0),
+  real_draw_height (0),
+  colors (),
+  data_block (),
+  data (),
+  main_widget (NULL),
+  disp (NULL),
+  labels (),
+  mem_color_picker (NULL),
+  swap_color_picker (NULL),
+  font_settings (Gio::Settings::create (FONT_SETTINGS_SCHEMA)),
+  cpu (),
+  net (),
+  disk (),
+  behavior (std::move (behav))
+{
+  font_settings->signal_changed (FONT_SETTING_SCALING).connect ([this](const Glib::ustring&) {
+    load_graph_rescale (this);
+  });
+
+  behavior->init (*this);
+
+  colors.resize (n);
+  for (guint i = 0; i < n; ++i)
+    colors[i] = behavior->color (i);
+
+  disp = GSM_GRAPH (gsm_graph_new ());
+  gsm_graph_set_speed (disp, speed);
+  gsm_graph_set_data_function (disp, (GSourceFunc)load_graph_update_data, this);
+  gsm_graph_set_num_points (disp, num_points);
+  gsm_graph_set_max_value (disp, behavior->scale_max ());
+
+  main_widget = GTK_BOX (gtk_box_new (GTK_ORIENTATION_VERTICAL, 6));
+  gtk_widget_set_size_request (GTK_WIDGET (main_widget), -1, GRAPH_MIN_HEIGHT);
+
+  gtk_widget_set_vexpand (GTK_WIDGET (disp), TRUE);
+  gtk_widget_set_hexpand (GTK_WIDGET (disp), TRUE);
+  gtk_drawing_area_set_draw_func (GTK_DRAWING_AREA (disp),
+                                  load_graph_draw,
+                                  this,
+                                  NULL);
+  g_signal_connect (G_OBJECT (disp), "destroy",
+                    G_CALLBACK (load_graph_destroy), this);
+  gtk_box_prepend (main_widget, GTK_WIDGET (disp));
+
+  data = std::vector<double*>(num_points);
+  data_block = std::vector<double>(n * num_points, -1.0);
+  for (guint i = 0; i < num_points; ++i)
+    data[i] = &data_block[0] + i * n;
 }
 
 LoadGraph::~LoadGraph()

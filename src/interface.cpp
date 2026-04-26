@@ -29,11 +29,8 @@
 #include <signal.h>
 #include <gdk/gdkkeysyms.h>
 #include <math.h>
-#include <algorithm>
 #include <filesystem>
 #include <fstream>
-#include <vector>
-#include <string>
 
 #include "interface.h"
 #include "proctable.h"
@@ -46,6 +43,8 @@
 #include "load-graph.h"
 #include "util.h"
 #include "disks.h"
+#include "graph-behaviors.h"
+#include "sensors-view.h"
 #include "settings-keys.h"
 #include "legacy/gsm_color_button.h"
 
@@ -57,6 +56,133 @@ static const char*LOAD_GRAPH_CSS = "\
     color: @window_fg_color;\
 }\
 ";
+
+namespace {
+// Line 0: compute %. Line 1: VRAM (bytes + %). Line 2: memory-controller BW %.
+// BW comes from the amdgpu gpu_metrics binary (average_umc_activity, v1_3+).
+// When unavailable or suspended, the BW line shows 0.
+class GpuBehavior : public ScalarBehavior {
+public:
+  GpuBehavior (std::string busy_path,
+               std::string vram_used_path,
+               std::string metrics_path,
+               guint64 vram_total_bytes,
+               std::vector<GdkRGBA> colors)
+    : ScalarBehavior ({std::move (busy_path),
+                       std::move (vram_used_path),
+                       std::move (metrics_path)},
+                      0.0, 100.0, std::move (colors)),
+      vram_total_bytes_ (vram_total_bytes) {}
+
+  void sample (LoadGraph &g) override {
+    // Compute
+    double busy = read_file (paths_[0]);
+    g.data[0][0] = clamp01 (busy / 100.0);
+    {
+      char buf[32];
+      g_snprintf (buf, sizeof buf, "%.0f %%", busy);
+      gtk_label_set_text (value_labels_[0], buf);
+    }
+
+    // VRAM
+    guint64 used = (guint64) read_file (paths_[1]);
+    double vram_pct = vram_total_bytes_ > 0 ? 100.0 * used / vram_total_bytes_ : 0.0;
+    g.data[0][1] = clamp01 (vram_pct / 100.0);
+    {
+      char *u = g_format_size (used);
+      char *t = g_format_size (vram_total_bytes_);
+      char buf[64];
+      g_snprintf (buf, sizeof buf, "%s (%.1f%%) of %s", u, vram_pct, t);
+      gtk_label_set_text (value_labels_[1], buf);
+      g_free (u);
+      g_free (t);
+    }
+
+    // Memory bandwidth (average_umc_activity from gpu_metrics_v1_3, offset 18)
+    double bw = read_umc_activity (paths_[2]);
+    g.data[0][2] = clamp01 (bw / 100.0);
+    {
+      char buf[32];
+      g_snprintf (buf, sizeof buf, "%.0f %%", bw);
+      gtk_label_set_text (value_labels_[2], buf);
+    }
+  }
+
+protected:
+  double read_raw (const std::string &path) override { return read_file (path); }
+  void format_value (char *buf, size_t n, double v) override {
+    g_snprintf (buf, n, "%.0f %%", v);
+  }
+  void format_axis (char *buf, size_t n, double v) override {
+    g_snprintf (buf, n, "%.0f %%", v);
+  }
+
+private:
+  static double read_file (const std::string &p) {
+    FILE *f = fopen (p.c_str (), "r");
+    double v = 0.0;
+    if (f) { fscanf (f, "%lf", &v); fclose (f); }
+    return v;
+  }
+  static double clamp01 (double v) {
+    return v < 0 ? 0 : (v > 1 ? 1 : v);
+  }
+  static double read_umc_activity (const std::string &metrics_path) {
+    if (metrics_path.empty ()) return 0.0;
+    FILE *f = fopen (metrics_path.c_str (), "rb");
+    if (!f) return 0.0;
+    guint8 buf[24];
+    size_t n = fread (buf, 1, sizeof buf, f);
+    fclose (f);
+    if (n < sizeof buf) return 0.0;
+    guint16 size = GUINT16_FROM_LE (*(guint16*)&buf[0]);
+    guint8  fmt_rev = buf[2];
+    guint8  cnt_rev = buf[3];
+    // v1_3 and v1_4 both have average_umc_activity at offset 18.
+    if (fmt_rev != 1 || cnt_rev < 3 || size < 22) return 0.0;
+    guint16 umc = GUINT16_FROM_LE (*(guint16*)&buf[18]);
+    if (umc == 0xFFFF) return 0.0;  // unset sentinel
+    return (double)umc;
+  }
+
+  guint64 vram_total_bytes_;
+};
+
+// Read the PCI slot name (e.g. "0000:03:00.0") from a cardN's uevent.
+static std::string
+read_pci_slot (const std::string &device_dir)
+{
+  std::ifstream f (device_dir + "/uevent");
+  std::string line;
+  while (std::getline (f, line))
+    if (line.rfind ("PCI_SLOT_NAME=", 0) == 0)
+      return line.substr (14);
+  return "";
+}
+
+// Friendly device name via `lspci -s SLOT` → extract text inside last [...].
+static std::string
+pci_friendly_name (const std::string &slot)
+{
+  if (slot.empty ()) return "";
+  gchar *out = nullptr;
+  gchar *argv[] = {(gchar*)"lspci", (gchar*)"-s", (gchar*)slot.c_str (), nullptr};
+  if (!g_spawn_sync (nullptr, argv, nullptr, G_SPAWN_SEARCH_PATH,
+                     nullptr, nullptr, &out, nullptr, nullptr, nullptr) || !out)
+    return "";
+  std::string s = out;
+  g_free (out);
+  auto rb = s.rfind (']');
+  if (rb == std::string::npos) return "";
+  auto lb = s.rfind ('[', rb);
+  if (lb == std::string::npos) return "";
+  std::string inner = s.substr (lb + 1, rb - lb - 1);
+  // Trim multi-SKU list: "Radeon RX 7700S/7600/..." → "Radeon RX 7700S"
+  auto slash = inner.find ('/');
+  if (slash != std::string::npos) inner.resize (slash);
+  return inner;
+}
+}  // namespace
 
 static void
 search_text_changed (GtkEditable*,
@@ -346,6 +472,74 @@ create_sys_view (GsmApplication *app,
 
   app->mem_graph = mem_graph;
 
+  /* The GPU box */
+
+  {
+    GtkExpander *gpu_expander = GTK_EXPANDER (gtk_builder_get_object (builder, "gpu_expander"));
+    g_object_bind_property (gpu_expander, "expanded", gpu_expander, "vexpand", G_BINDING_DEFAULT);
+
+    // Pick the amdgpu card with the largest VRAM — that's the dGPU on dual-GPU
+    // laptops. Suspended dGPUs return EPERM on read, which we treat as 0.
+    std::string gpu_busy, vram_used, device_dir;
+    guint64 vram_total_bytes = 0;
+    for (auto &e : std::filesystem::directory_iterator ("/sys/class/drm")) {
+      std::string name = e.path ().filename ().string ();
+      if (name.rfind ("card", 0) != 0 || name.find ('-') != std::string::npos)
+        continue;
+      std::string base = e.path ().string () + "/device/";
+      if (!std::filesystem::exists (base + "gpu_busy_percent"))
+        continue;
+      FILE *f = fopen ((base + "mem_info_vram_total").c_str (), "r");
+      if (!f) continue;
+      guint64 total = 0;
+      bool ok = fscanf (f, "%" G_GUINT64_FORMAT, &total) == 1;
+      fclose (f);
+      if (!ok) continue;
+      if (total > vram_total_bytes) {
+        vram_total_bytes = total;
+        gpu_busy         = base + "gpu_busy_percent";
+        vram_used        = base + "mem_info_vram_used";
+        device_dir       = base;
+      }
+    }
+
+    GtkBox *gpu_graph_box = GTK_BOX (gtk_builder_get_object (builder, "gpu_graph_box"));
+    GtkGrid *gpu_table = GTK_GRID (gtk_builder_get_object (builder, "gpu_table"));
+    GtkLabel *gpu_subtitle = GTK_LABEL (gtk_builder_get_object (builder, "gpu_subtitle"));
+
+    if (!gpu_busy.empty ()) {
+      auto &cfg = GsmApplication::get ()->config;
+      std::vector<GdkRGBA> colors {cfg.cpu_color[2], cfg.cpu_color[6], cfg.cpu_color[10]};
+      std::string metrics_path = device_dir + "gpu_metrics";
+      if (!std::filesystem::exists (metrics_path)) metrics_path.clear ();
+      auto beh = std::make_unique<GpuBehavior> (gpu_busy, vram_used, metrics_path,
+                                                vram_total_bytes, colors);
+      GpuBehavior *gb = beh.get ();
+      LoadGraph *gpu_graph = new LoadGraph (std::move (beh));
+      gtk_widget_set_size_request (GTK_WIDGET (load_graph_get_widget (gpu_graph)), -1, 70);
+      gtk_box_prepend (gpu_graph_box, GTK_WIDGET (load_graph_get_widget (gpu_graph)));
+
+      const char *label_ids[] = {"compute_label", "vram_label", "bandwidth_label"};
+      for (size_t i = 0; i < 3; ++i) {
+        GtkLabel *lbl = GTK_LABEL (gtk_builder_get_object (builder, label_ids[i]));
+        GsmColorButton *picker = gsm_color_button_new (&colors[i], GSMCP_TYPE_PIE);
+        gtk_grid_attach_next_to (gpu_table, GTK_WIDGET (picker),
+                                 GTK_WIDGET (lbl), GTK_POS_LEFT, 1, 3);
+        gtk_grid_attach_next_to (gpu_table, GTK_WIDGET (gb->value_label (i)),
+                                 GTK_WIDGET (lbl), GTK_POS_BOTTOM, 1, 2);
+      }
+
+      std::string friendly = pci_friendly_name (read_pci_slot (device_dir));
+      if (!friendly.empty ())
+        gtk_label_set_text (gpu_subtitle, friendly.c_str ());
+
+      load_graph_start (gpu_graph);
+    } else {
+      GtkWidget *msg = gtk_label_new ("No GPU utilization sensor found.");
+      gtk_grid_attach (gpu_table, msg, 0, 0, 1, 1);
+    }
+  }
+
   /* The net box */
 
   net_graph_box = GTK_BOX (gtk_builder_get_object (builder, "net_graph_box"));
@@ -454,110 +648,6 @@ create_sys_view (GsmApplication *app,
   g_free (title_template);
 }
 
-namespace {
-struct TempSensor {
-  std::string path;
-  std::string label;
-  GtkLabel *value_widget;
-};
-
-static std::vector<TempSensor> g_temp_sensors;
-
-static std::string
-read_trim (const std::string &path)
-{
-  std::ifstream f (path);
-  std::string s;
-  if (f) std::getline (f, s);
-  return s;
-}
-
-static gboolean
-update_temps_cb (gpointer)
-{
-  for (auto &s : g_temp_sensors) {
-    std::string raw = read_trim (s.path);
-    if (raw.empty ()) continue;
-    try {
-      double milli = std::stod (raw);
-      char buf[32];
-      g_snprintf (buf, sizeof buf, "%.1f \u00b0C", milli / 1000.0);
-      gtk_label_set_text (s.value_widget, buf);
-    } catch (...) {}
-  }
-  return G_SOURCE_CONTINUE;
-}
-
-static void
-discover_temp_sensors (GtkBox *container)
-{
-  namespace fs = std::filesystem;
-  const fs::path hwmon_root = "/sys/class/hwmon";
-  if (!fs::exists (hwmon_root)) return;
-
-  std::vector<fs::path> dirs;
-  for (auto &e : fs::directory_iterator (hwmon_root))
-    dirs.push_back (e.path ());
-  std::sort (dirs.begin (), dirs.end ());
-
-  for (auto &dir : dirs) {
-    std::string chip = read_trim ((dir / "name").string ());
-    if (chip.empty ()) continue;
-
-    std::vector<std::pair<int, std::string>> inputs;
-    for (auto &e : fs::directory_iterator (dir)) {
-      std::string fn = e.path ().filename ().string ();
-      if (fn.rfind ("temp", 0) == 0 && fn.find ("_input") != std::string::npos) {
-        int idx = std::atoi (fn.c_str () + 4);
-        inputs.emplace_back (idx, e.path ().string ());
-      }
-    }
-    if (inputs.empty ()) continue;
-    std::sort (inputs.begin (), inputs.end ());
-
-    GtkWidget *group = gtk_frame_new (chip.c_str ());
-    GtkWidget *grid = gtk_grid_new ();
-    gtk_grid_set_column_spacing (GTK_GRID (grid), 12);
-    gtk_grid_set_row_spacing (GTK_GRID (grid), 4);
-    gtk_widget_set_margin_start (grid, 12);
-    gtk_widget_set_margin_end (grid, 12);
-    gtk_widget_set_margin_top (grid, 8);
-    gtk_widget_set_margin_bottom (grid, 8);
-    gtk_frame_set_child (GTK_FRAME (group), grid);
-
-    int row = 0;
-    for (auto &[idx, input_path] : inputs) {
-      std::string label_path = dir.string () + "/temp" + std::to_string (idx) + "_label";
-      std::string label = read_trim (label_path);
-      if (label.empty ()) label = "temp" + std::to_string (idx);
-
-      GtkWidget *name_w = gtk_label_new (label.c_str ());
-      gtk_widget_set_halign (name_w, GTK_ALIGN_START);
-      GtkWidget *val_w = gtk_label_new ("…");
-      gtk_widget_set_halign (val_w, GTK_ALIGN_END);
-      gtk_widget_set_hexpand (val_w, TRUE);
-
-      gtk_grid_attach (GTK_GRID (grid), name_w, 0, row, 1, 1);
-      gtk_grid_attach (GTK_GRID (grid), val_w, 1, row, 1, 1);
-
-      g_temp_sensors.push_back ({input_path, label, GTK_LABEL (val_w)});
-      row++;
-    }
-
-    gtk_box_append (container, group);
-  }
-}
-
-static void
-create_temp_view (GsmApplication *, GtkBuilder *builder)
-{
-  GtkBox *box = GTK_BOX (gtk_builder_get_object (builder, "temps_box"));
-  if (!box) return;
-  discover_temp_sensors (box);
-  update_temps_cb (nullptr);
-  g_timeout_add_seconds (1, update_temps_cb, nullptr);
-}
-}  // namespace
 
 static void
 on_activate_about (GSimpleAction *,
@@ -972,7 +1062,7 @@ create_main_window (GsmApplication *app)
   app->stack = ADW_VIEW_STACK (gtk_builder_get_object (builder, "stack"));
   create_proc_view (app, builder);
   create_sys_view (app, builder);
-  create_temp_view (app, builder);
+  create_sensors_view (app, builder);
   create_disk_view (app, builder);
 
   app->app_menu_button = GTK_MENU_BUTTON (gtk_builder_get_object (builder, "app_menu_button"));

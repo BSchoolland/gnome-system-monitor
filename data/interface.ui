@@ -242,6 +242,86 @@
                           </object>
                         </child>
                         <child>
+                          <object class="GtkExpander" id="gpu_expander">
+                            <property name="vexpand">True</property>
+                            <property name="expanded">True</property>
+                            <child>
+                              <object class="GtkBox" id="gpu_graph_box">
+                                <property name="hexpand">True</property>
+                                <property name="vexpand">True</property>
+                                <property name="orientation">vertical</property>
+                                <property name="margin-top">6</property>
+                                <property name="spacing">6</property>
+                                <child>
+                                  <object class="GtkGrid" id="gpu_table">
+                                    <property name="margin-start">54</property>
+                                    <property name="hexpand">True</property>
+                                    <property name="column-spacing">6</property>
+                                    <property name="row-homogeneous">True</property>
+                                    <child>
+                                      <object class="GtkLabel" id="compute_label">
+                                        <property name="hexpand">True</property>
+                                        <property name="halign">start</property>
+                                        <property name="label" translatable="yes">Compute</property>
+                                        <layout>
+                                          <property name="column">1</property>
+                                          <property name="row">0</property>
+                                        </layout>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="GtkLabel" id="vram_label">
+                                        <property name="hexpand">True</property>
+                                        <property name="halign">start</property>
+                                        <property name="label" translatable="yes">VRAM</property>
+                                        <layout>
+                                          <property name="column">3</property>
+                                          <property name="row">0</property>
+                                        </layout>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="GtkLabel" id="bandwidth_label">
+                                        <property name="hexpand">True</property>
+                                        <property name="halign">start</property>
+                                        <property name="label" translatable="yes">Bandwidth</property>
+                                        <layout>
+                                          <property name="column">5</property>
+                                          <property name="row">0</property>
+                                        </layout>
+                                      </object>
+                                    </child>
+                                  </object>
+                                </child>
+                              </object>
+                            </child>
+                            <child type="label">
+                              <object class="GtkBox" id="gpu_header">
+                                <property name="margin-start">6</property>
+                                <property name="spacing">8</property>
+                                <child>
+                                  <object class="GtkLabel" id="gpu_label">
+                                    <property name="halign">start</property>
+                                    <property name="label" translatable="yes">GPU</property>
+                                    <attributes>
+                                      <attribute name="weight" value="bold"/>
+                                    </attributes>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="GtkLabel" id="gpu_subtitle">
+                                    <property name="halign">start</property>
+                                    <property name="label"></property>
+                                    <style>
+                                      <class name="dim-label"/>
+                                    </style>
+                                  </object>
+                                </child>
+                              </object>
+                            </child>
+                          </object>
+                        </child>
+                        <child>
                           <object class="GtkExpander" id="net_expander">
                             <property name="vexpand">True</property>
                             <property name="expanded">True</property>
@@ -322,7 +402,7 @@
                         <child>
                           <object class="GtkExpander" id="disk_expander">
                             <property name="vexpand">True</property>
-                            <property name="expanded">True</property>
+                            <property name="expanded">False</property>
                             <child>
                               <object class="GtkBox" id="disk_graph_box">
                                 <property name="hexpand">True</property>
@@ -407,8 +487,8 @@
               <object class="AdwViewStackPage">
                 <property name="name">temps</property>
                 <property name="use-underline">True</property>
-                <property name="title" translatable="yes">_Temperatures</property>
-                <property name="icon-name">temperature-symbolic</property>
+                <property name="title" translatable="yes">_Thermals</property>
+                <property name="icon-name">thermometer-symbolic</property>
                 <property name="child">
                   <object class="GtkScrolledWindow" id="temps_scrolled">
                     <property name="hexpand">True</property>
